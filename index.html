@@ -217,6 +217,7 @@ input[type=text]:focus,input[type=number]:focus,input[type=password]:focus,selec
       <button class="btn" id="btnTheme" type="button">وضع ليلي</button>
       <button class="btn" id="btnMq" type="button">🎯 مهامي وبطاقتي</button>
       <button class="btn" id="btnCity" type="button">🎉 أحداث المدينة</button>
+      <button class="btn" id="btnFind" type="button">🔍 ابحث عن بيت</button>
       <button class="btn" id="btnBoard" type="button">المتصدرون</button>
       <button class="btn pri" id="btnPanel" type="button">لوحة التحكم</button>
       <button class="btn pri" id="btnConnect" type="button" hidden>ربط حسابي بإنستغرام</button>
@@ -850,6 +851,12 @@ input[type=text]:focus,input[type=number]:focus,input[type=password]:focus,selec
     <div class="list" id="top"></div>
   </aside>
 </div>
+<div class="login" id="finder" hidden>
+  <b>ابحث عن بيت</b>
+  <input type="text" id="fq" dir="ltr" placeholder="@username" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="list" id="fres"></div>
+  <div class="row"><button class="btn pri" id="fGo" type="button">اذهب للبيت</button><button class="btn" id="fClose" type="button">إغلاق</button></div>
+</div>
 <div class="login" id="login" hidden>
   <b>دخول المدير</b>
   <input type="password" id="loginKey" dir="ltr" placeholder="مفتاح المدير" autocomplete="off">
@@ -922,6 +929,7 @@ function fresh(){return{plots:{},districts:{},villagers:{},models:[],followers:0
   settings:{night:false,admin:true,walkers:true,walkerCount:22,walkerSpeed:1,carCount:12,carSpeed:1,waterStyle:'sea',waterCol:'#2a8cc8',waveAmp:1,waterShine:1,foamOn:true,wakeOn:true,plotRad:0,skyMode:'auto',skyCol:'#7fb8e6',skySun:true,skyStars:true,fogMode:'auto',fogFar:380,fogSoft:55,camMax:190,carStyle:'famous',carModels:'',carModelRot:0,carModelSize:4.6,carMode:'mixed',carColor:'#d94a38',treeD:1,labels:true,shadows:true,overlay:false,font:'',trees:true,treeSway:true,treeStyle:'ordered',walkFreeze:false,carFreeze:false,gather:true,quality:'auto'}}}
 var S=fresh();
 try{var raw=localStorage.getItem(LS);if(raw){var j=JSON.parse(raw);var f=fresh();S=Object.assign(f,j);S.settings=Object.assign(f.settings,j.settings||{});S.cfg=Object.assign(fresh().cfg,j.cfg||{});S.grid=Object.assign(fresh().grid,j.grid||{});S.flags=Object.assign(fresh().flags,j.flags||{});S.flags.off=S.flags.off||{};S.flags.custom=S.flags.custom||[];S.mod=Object.assign(fresh().mod,j.mod||{})}}catch(e){}
+try{var sk=sessionStorage.getItem('fc_ak');if(sk)S.cfg.key=sk;else if(S.cfg.key){sessionStorage.setItem('fc_ak',S.cfg.key)}}catch(e){}
 normTerrain();var saveT=0,pushT=0,authed=false;
 var ERRS=[],ERRSEEN={};
 function logErr(e,where){var msg=String(e&&e.message||e||'خطأ').slice(0,300),st=String(e&&e.stack||'').split('\n').slice(1,3).join(' | ').slice(0,300),k=(where||'')+msg;
@@ -935,7 +943,7 @@ function errModal(){var m=document.getElementById('errMd');if(m)m.remove();m=doc
 window.addEventListener('error',function(ev){if(ev&&ev.message&&/ResizeObserver/.test(ev.message))return;logErr({message:ev.message+(ev.lineno?' (سطر '+ev.lineno+')':''),stack:''},'عام')});
 window.addEventListener('unhandledrejection',function(ev){logErr(ev&&ev.reason,'وعد مرفوض')});
 function adminOn(){return !S.cfg.api||authed}
-function save(){clearTimeout(saveT);saveT=setTimeout(function(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}schedulePush()},350)}
+function save(){clearTimeout(saveT);saveT=setTimeout(function(){try{var k=S.cfg.key;try{if(k)sessionStorage.setItem('fc_ak',k);else sessionStorage.removeItem('fc_ak')}catch(e){}S.cfg.key='';try{localStorage.setItem(LS,JSON.stringify(S))}finally{S.cfg.key=k}}catch(e){}schedulePush()},350)}
 function toast(msg){var t=el('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(function(){t.classList.remove('show')},2800)}
 
 /* ---------- indexedDB for models and font ---------- */
@@ -2071,6 +2079,8 @@ function doMove(a,b){moveFrom=null;el('pMove').classList.remove('on');el('pMove'
 
 /* ---------- fly ---------- */
 var tween=null;
+var PENDING_U=null;
+function tryFlyPending(){if(!PENDING_U)return;var v=S.villagers[PENDING_U];if(!v||!v.plot||!S.plots[v.plot])return;var k=v.plot;PENDING_U=null;setTimeout(function(){try{flyTo(k);toast('بيت @'+v.username)}catch(e){}},600)}
 function flyTo(key){var a=key.split(',').map(Number),tx=a[0]*B,tz=a[1]*B;var sp0=SPANA[key];if(sp0){tx+=(sp0[0]-1)*B/2;tz+=(sp0[1]-1)*B/2}var off=camera.position.clone().sub(controls.target);off.setLength(Math.min(off.length(),70));tween={t:0,from:controls.target.clone(),to:new THREE.Vector3(tx,0,tz),offFrom:camera.position.clone().sub(controls.target),offTo:off};selectPlot(key)}
 
 /* ---------- UI: panel ---------- */
@@ -2078,6 +2088,14 @@ function openPanel(name){el('panel').hidden=false;if(name==='stats')renderStats(
 $$('.tab').forEach(function(t){t.addEventListener('click',function(){openPanel(t.dataset.pane)})});
 el('pClose').addEventListener('click',function(){el('panel').hidden=true});
 el('btnPanel').addEventListener('click',function(){if(el('panel').hidden)openPanel('stats');else el('panel').hidden=true});
+(function(){var box=el('finder'),inp=el('fq'),res=el('fres');
+function list(){var raw=inp.value.trim().toLowerCase().replace(/^@/,''),q=normU(raw);if(!raw){res.innerHTML='';return[]}var f=Object.keys(S.villagers).map(function(k){return S.villagers[k]}).filter(function(v){return v.username.indexOf(q||raw)>=0||String(v.name||'').toLowerCase().indexOf(raw)>=0}).sort(function(a,b){return (a.username===q?-1:0)-(b.username===q?-1:0)}).slice(0,6);res.innerHTML=f.length?vlistHtml(f):'<p class="hint">لا يوجد بيت بهذا اليوزر.</p>';return f}
+function close(){box.hidden=true}
+function go(){var f=list();if(!f.length){toast('لا يوجد بيت بهذا اليوزر');return}var v=f[0];if(!v.plot||!S.plots[v.plot]){toast('لا يوجد بيت لهذا المستخدم بعد');return}flyTo(v.plot);close()}
+el('btnFind').addEventListener('click',function(){box.hidden=!box.hidden;if(!box.hidden){inp.value='';res.innerHTML='';setTimeout(function(){inp.focus()},50)}});
+inp.addEventListener('input',list);inp.addEventListener('keydown',function(e){if(e.key==='Enter')go();else if(e.key==='Escape')close()});
+el('fGo').addEventListener('click',go);el('fClose').addEventListener('click',close);
+res.addEventListener('click',function(e){if(e.target.closest('.item')){boardClick(e);close()}})})();
 el('btnBoard').addEventListener('click',function(){el('ui').classList.toggle('showboard')});
 el('btnTheme').addEventListener('click',function(){var was=S.settings.skyMode&&S.settings.skyMode!=='auto';S.settings.skyMode='auto';if(!was)S.settings.night=!S.settings.night;S.mod.life=1;applyTheme();sceneUI();save()});
 function opts(sel,map,cur){sel.innerHTML=Object.keys(map).map(function(k){return '<option value="'+k+'"'+(k===cur?' selected':'')+'>'+esc(map[k])+'</option>'}).join('')}
@@ -2187,7 +2205,7 @@ el('imp').addEventListener('click',function(){try{var j=JSON.parse(el('io').valu
 function schedulePush(){if(!S.cfg.api||!S.cfg.key||!authed)return;clearTimeout(pushT);pushT=setTimeout(function(){fetch(S.cfg.api+'/api/layout',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':S.cfg.key},body:layoutBody()}).catch(function(){})},1500)}
 var polling=false;
 function poll(manual){if(!S.cfg.api)return;if(polling)return;polling=true;
-  (manual&&S.cfg.key?fetch(S.cfg.api+'/api/refresh',{method:'POST',headers:{'x-admin-key':S.cfg.key}}).catch(function(){}):Promise.resolve()).then(function(){return fetch(S.cfg.api+'/api/state',{cache:'no-store',headers:S.cfg.key?{'x-admin-key':S.cfg.key}:{}})}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(j){mergeServer(j);if(j.error)stat('متصل بالخادم لكن إنستغرام لم يعطِ البيانات: '+j.error,'bad');else if(!j.hasToken)stat('لم يُربط حساب إنستغرام بعد. اضغط «ربط حسابي بإنستغرام».','bad');else stat('متصل. آخر تحديث '+new Date().toLocaleTimeString('ar')+' • السكان من إنستغرام: '+(j.villagers||[]).length,'ok')}).catch(function(){stat('تعذر الاتصال بالخادم. تأكد من العنوان وتشغيل server.js.','bad');if(manual)toast('تعذر الاتصال بالخادم')}).then(function(){polling=false})}
+  (manual&&S.cfg.key?fetch(S.cfg.api+'/api/refresh',{method:'POST',headers:{'x-admin-key':S.cfg.key}}).catch(function(){}):Promise.resolve()).then(function(){return fetch(S.cfg.api+'/api/state',{cache:'no-store',headers:S.cfg.key?{'x-admin-key':S.cfg.key}:{}})}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(j){mergeServer(j);if(j.error)stat('متصل بالخادم لكن إنستغرام لم يعطِ البيانات: '+j.error,'bad');else if(!j.hasToken)stat('لم يُربط حساب إنستغرام بعد. اضغط «ربط حسابي بإنستغرام».','bad');else tryFlyPending();stat('متصل. آخر تحديث '+new Date().toLocaleTimeString('ar')+' • السكان من إنستغرام: '+(j.villagers||[]).length,'ok')}).catch(function(){stat('تعذر الاتصال بالخادم. تأكد من العنوان وتشغيل server.js.','bad');if(manual)toast('تعذر الاتصال بالخادم')}).then(function(){polling=false})}
 function mergeServer(j){var isAdmin=adminOn(),rebuilt=false;srvInfo={hasToken:j.hasToken,canConnect:j.canConnect,igUser:j.igUser,error:j.error};updateConnectUI();mergeShared(j,isAdmin);
   if((j.villagers||[]).length){var had=false;Object.keys(S.villagers).forEach(function(u){if(S.villagers[u].demo){had=true;Object.keys(S.plots).forEach(function(k){if(S.plots[k].owner===u)delete S.plots[k]});delete S.villagers[u]}});if(had)rebuilt=true}
   var sig0=JSON.stringify(S.plots)+JSON.stringify(S.districts);
@@ -3819,6 +3837,7 @@ el('sLights').addEventListener('click',function(){if(!canEdit())return;S.setting
 resize();renderMatchUI();stadInfo();storyInfo();stadLightsApply();
 function boot(){
 purgeDemo();applyGrid(false);syncGridUI();syncFlagsUI();syncLifeUI();waterApply();applyTheme();sceneUI();renderCfg();applyMode();
+try{var qu=new URLSearchParams(location.search).get('u');if(qu){PENDING_U=String(qu).toLowerCase().replace(/^@/,'').replace(/[^a-z0-9._]/g,'').slice(0,40)}}catch(e){}
 try{var qp=new URLSearchParams(location.search);if(qp.get('connected')){toast('تم ربط حسابك بإنستغرام');history.replaceState(null,'',location.pathname)}else if(qp.get('connect_error')){toast('فشل الربط: '+qp.get('connect_error'));history.replaceState(null,'',location.pathname)}}catch(e){}
 if(S.cfg.api&&S.cfg.key)verifyKey(S.cfg.key).then(function(ok){authed=ok;applyMode()}).catch(function(){});
 if(S.settings.font){DB.get('font').then(function(b){if(b)loadFont(b).then(function(ok){if(ok)setFont('UserFont')})}).catch(function(){})}
