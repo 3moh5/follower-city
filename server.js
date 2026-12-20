@@ -26,6 +26,7 @@ const POLL_SECONDS = +process.env.POLL_SECONDS || 120;
 const MEDIA_LIMIT = +process.env.MEDIA_LIMIT || 50;
 const CLAIM_WORD = (process.env.CLAIM_WORD || '').trim().toLowerCase();
 const ANON_HOUSES = process.env.ANON_HOUSES === '1';
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 const GRAPH_VERSION = process.env.GRAPH_VERSION || 'v25.0';
 const GRAPH = `https://graph.instagram.com/${GRAPH_VERSION}`;
 const GRAPH_FB = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -66,9 +67,21 @@ let db = {
   tokenAt: 0
 };
 
-try {
-  db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-} catch (e) {}
+{
+  let loaded = false;
+  for (const f of [DATA_FILE, DATA_FILE + '.bak']) {
+    try {
+      const txt = fs.readFileSync(f, 'utf8');
+      db = Object.assign(db, JSON.parse(txt));
+      if (f !== DATA_FILE) console.error('تم الاسترجاع من النسخة الاحتياطية', f);
+      loaded = true;
+      break;
+    } catch (e) {
+      if (e.code !== 'ENOENT') console.error('تعذر قراءة', f, e.message);
+    }
+  }
+  if (!loaded) console.error('تنبيه: بدء بقاعدة بيانات فارغة');
+}
 
 if (!Array.isArray(db.models)) db.models = [];
 if (!db.planeParks || typeof db.planeParks !== 'object' || Array.isArray(db.planeParks)) db.planeParks = {};
@@ -252,10 +265,44 @@ let exchangeError = '';
 function save() {
   clearTimeout(saveTimer);
 
-  saveTimer = setTimeout(() => {
-    fs.writeFile(DATA_FILE, JSON.stringify(db), () => {});
-  }, 300);
+  saveTimer = setTimeout(writeDb, 300);
 }
+
+let lastBak = 0;
+let writing = false;
+
+// كتابة ذرية: ملف مؤقت ثم إعادة تسمية، فلا يتلف الملف إن انقطع التشغيل أثناء الكتابة
+function writeDb() {
+  if (writing) { saveTimer = setTimeout(writeDb, 200); return; }
+  writing = true;
+  const tmp = DATA_FILE + '.tmp';
+  let txt;
+  try { txt = JSON.stringify(db); } catch (e) { writing = false; return console.error('serialize', e.message); }
+  fs.writeFile(tmp, txt, (err) => {
+    if (err) { writing = false; return console.error('save', err.message); }
+    const done = () => fs.rename(tmp, DATA_FILE, (e2) => {
+      writing = false;
+      if (e2) console.error('rename', e2.message);
+    });
+    // نسخة احتياطية من آخر ملف سليم، مرة كل 10 دقائق على الأكثر
+    if (Date.now() - lastBak > 600000) {
+      lastBak = Date.now();
+      fs.copyFile(DATA_FILE, DATA_FILE + '.bak', () => done());
+    } else done();
+  });
+}
+
+function flushSync() {
+  try {
+    clearTimeout(saveTimer);
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(db));
+    fs.renameSync(tmp, DATA_FILE);
+  } catch (e) { console.error('flush', e.message); }
+}
+// Railway يرسل SIGTERM عند كل نشر جديد: نحفظ فوراً كي لا يضيع آخر 300ms
+process.on('SIGTERM', () => { flushSync(); process.exit(0); });
+process.on('SIGINT', () => { flushSync(); process.exit(0); });
 
 const norm = (u) =>
   String(u || '')
@@ -874,6 +921,49 @@ function pollView() {
   };
 }
 
+// ---- رد تلقائي على التعليق برابط البيت (مرة واحدة لكل ساكن جديد) ----
+const AR_DEFAULT = 'أهلاً {name}! 🏠 صار لك بيت في مدينة المتابعين: {link}';
+const arCfg = () => {
+  const a = (db.autoReply = db.autoReply && typeof db.autoReply === 'object' ? db.autoReply : {});
+  if (typeof a.on !== 'boolean') a.on = false;
+  a.max = Math.max(1, Math.min(200, Math.round(+a.max) || 30));
+  a.text = String(a.text || AR_DEFAULT).slice(0, 300);
+  return a;
+};
+
+async function autoReply(commentId, u, at) {
+  try {
+    const a = arCfg();
+    if (!a.on || !PUBLIC_URL || !commentId || !TOKEN) return;
+    // فقط التعليقات الحديثة (آخر 15 دقيقة) كي لا نرد على الأرشيف
+    if (Date.now() - at > 15 * 60 * 1000) return;
+    const v = db.villagers[u];
+    if (!v || v.replied) return;
+    const dk = dayStr(Date.now());
+    if (a.day !== dk) { a.day = dk; a.sent = 0; }
+    if ((a.sent || 0) >= a.max) return;
+    v.replied = true; // قبل الإرسال لمنع التكرار عند السباق
+    a.sent = (a.sent || 0) + 1;
+    save();
+    const link = `${PUBLIC_URL}/?u=${encodeURIComponent(u)}`;
+    const msg = a.text.replace(/\{name\}/g, '@' + u).replace(/\{link\}/g, link);
+    const r = await fetch(
+      `${base()}/${encodeURIComponent(commentId)}/replies?message=${encodeURIComponent(msg)}&access_token=${encodeURIComponent(TOKEN)}`,
+      { method: 'POST' }
+    );
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      a.lastError = String((j && j.error && j.error.message) || 'HTTP ' + r.status).slice(0, 200);
+      a.sent = Math.max(0, a.sent - 1);
+      save();
+    } else {
+      a.lastError = '';
+    }
+  } catch (e) {
+    console.error('autoReply', e && e.message);
+  }
+}
+
 function addComment(username, commentId, timestamp, text, mediaId) {
   const u = norm(username);
   const at = timestamp ? Date.parse(timestamp) || Date.now() : Date.now();
@@ -920,6 +1010,7 @@ function addComment(username, commentId, timestamp, text, mediaId) {
   }
 
   let v = db.villagers[u];
+  const isNewVillager = !v;
 
   if (!v) {
     v = db.villagers[u] = {
@@ -969,6 +1060,8 @@ function addComment(username, commentId, timestamp, text, mediaId) {
   db.updated = Date.now();
 
   try { social.onComment(v, at, text); } catch (e) { console.error('social comment', e); }
+
+  if (isNewVillager && commentId) autoReply(commentId, u, at);
 
   return true;
 }
@@ -2252,7 +2345,44 @@ const safeEq = (a, b) => {
 
 let walkSaveT = null;
 
+// ---- حماية من تخمين المفاتيح: محاولات فاشلة لكل عنوان ----
+const failMap = new Map();
+const FAIL_MAX = 10;
+const FAIL_WIN = 10 * 60 * 1000;
+const clientIp = (req) =>
+  String(req.headers['x-real-ip'] || '').trim() ||
+  String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() ||
+  (req.socket && req.socket.remoteAddress) || '?';
+const isBlocked = (ip) => {
+  const f = failMap.get(ip);
+  if (!f) return false;
+  if (Date.now() - f.t > FAIL_WIN) { failMap.delete(ip); return false; }
+  return f.n >= FAIL_MAX;
+};
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, f] of failMap) if (now - f.t > FAIL_WIN) failMap.delete(k);
+}, 60000).unref();
+
 const server = http.createServer(async (req, res) => {
+  {
+    const guarded = req.headers['x-admin-key'] !== undefined ||
+      (req.url || '').startsWith('/api/walk-login');
+    if (guarded) {
+      const ip = clientIp(req);
+      if (isBlocked(ip)) {
+        res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '600' });
+        return res.end(JSON.stringify({ error: 'محاولات كثيرة، حاول بعد 10 دقائق' }));
+      }
+      res.on('finish', () => {
+        if (res.statusCode === 401 || res.statusCode === 403) {
+          const f = failMap.get(ip);
+          if (f && Date.now() - f.t <= FAIL_WIN) { f.n++; f.t = Date.now(); }
+          else failMap.set(ip, { n: 1, t: Date.now() });
+        }
+      });
+    }
+  }
   const url = new URL(req.url, 'http://x');
 
   if (req.method === 'OPTIONS') {
@@ -2700,6 +2830,29 @@ const server = http.createServer(async (req, res) => {
       if (!ok) return send(res, 400, { error: 'تعذر تنفيذ الأمر' });
       save();
       return send(res, 200, social.view());
+    } catch (e) {
+      return send(res, 400, { error: 'طلب غير صالح' });
+    }
+  }
+
+  // ===== إعدادات الرد التلقائي: للمدير فقط =====
+  if (url.pathname === '/api/admin/autoreply') {
+    if (!ADMIN_KEY || !safeEq(req.headers['x-admin-key'] || '', ADMIN_KEY)) {
+      return send(res, 403, { error: 'forbidden' });
+    }
+    try {
+      const a = arCfg();
+      if (req.method === 'POST') {
+        const b = JSON.parse((await readBody(req, 4000)).toString('utf8'));
+        if (typeof b.on === 'boolean') a.on = b.on;
+        if (b.max != null) a.max = Math.max(1, Math.min(200, Math.round(+b.max) || 30));
+        if (typeof b.text === 'string' && b.text.trim()) a.text = b.text.trim().slice(0, 300);
+        save();
+      }
+      return send(res, 200, {
+        on: a.on, max: a.max, text: a.text, sent: a.day === dayStr(Date.now()) ? a.sent || 0 : 0,
+        lastError: a.lastError || '', publicUrlSet: !!PUBLIC_URL
+      });
     } catch (e) {
       return send(res, 400, { error: 'طلب غير صالح' });
     }
